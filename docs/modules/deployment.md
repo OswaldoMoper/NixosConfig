@@ -75,7 +75,7 @@ deploy-rs.lib.${system}.activate.nixos self.nixosConfigurations.<host>
 
 `null` (the default) leaves deploy-rs's own behaviour, which is `true`: after activating, it checks the host still answers, and reverts if it does not.
 
-Setting it `false` trades that net for not being rolled back by a false alarm — and the false alarms are real. Both servers in the consuming repo have it off, each for its own measured incident: an activation that creates accounts and rewrites `authorized_keys.d` emits a benign non-zero from a per-user unit reload, deploy-rs reads that as a failed deploy, and the rollback re-activation can hang with every service stopped.
+Setting it `false` trades that net for not being rolled back by a false alarm — and the false alarms are real. Every server in the consuming repo has it off, each for its own measured incident: an activation that creates accounts and rewrites `authorized_keys.d` emits a benign non-zero from a per-user unit reload, deploy-rs reads that as a failed deploy, and the rollback re-activation can hang with every service stopped.
 
 Turning it off does **not** leave you without a check. The deploy gate asks the machine two questions afterwards — does it run the closure we built, and does it verify clean — and the first is what distinguishes a false positive from a real rollback.
 
@@ -88,6 +88,10 @@ Turning it off does **not** leave you without a check. The deploy gate asks the 
 ### `deployment.<node>.checks`
 
 The flake checks the deploy gate builds in its step 3, by name. Empty, the default, runs `nix flake check` on the whole flake. A name that is not a check fails the build, so a typo cannot pass as "nothing to check".
+
+### `deployment.<node>.appInputs`
+
+A list of flake input names, `[ ]` by default: the inputs that are applications and move in a deploy of their own. The gate (`scripts/pins-guard.sh`) compares the lock with the one of the revision the machine runs and stops when one of these inputs moved without being named in `GATE_PIN_OK`; any other input that moved is only reported. Empty skips the comparison. See [the pins guard](../scripts/guards.md#gate_pin_ok--an-application-moves-in-its-own-deploy).
 
 ### `deployment.<node>.backup`
 
