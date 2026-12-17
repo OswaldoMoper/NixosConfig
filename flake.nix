@@ -152,6 +152,11 @@
         inherit fixture;
       };
 
+      vm = import ./tests/vm.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        inherit fixture;
+      };
+
       deploy-lib = import ./tests/deploy-lib.nix {
         pkgs = nixpkgs.legacyPackages.${system};
         inherit fixture myLib;
