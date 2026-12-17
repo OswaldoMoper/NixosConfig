@@ -160,6 +160,20 @@
             touch "$out"
           '';
 
+      cache-guard =
+        (nixpkgs.legacyPackages.${system}).runCommand "cache-guard-test"
+          {
+            nativeBuildInputs = with nixpkgs.legacyPackages.${system}; [
+              shellcheck
+              util-linux
+            ];
+          }
+          ''
+            shellcheck -s bash ${./tests/cache-guard.sh}
+            bash ${./tests/cache-guard.sh} ${./scripts/cache-guard.sh}
+            touch "$out"
+          '';
+
       live-checks =
         (nixpkgs.legacyPackages.${system}).runCommand "live-checks-test"
           { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
