@@ -137,6 +137,29 @@
             touch "$out"
           '';
 
+      access-guard =
+        (nixpkgs.legacyPackages.${system}).runCommand "access-guard-test"
+          { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
+          ''
+            shellcheck -s bash ${./tests/access-guard.sh}
+            bash ${./tests/access-guard.sh} ${./scripts/access-guard.sh}
+            touch "$out"
+          '';
+
+      freshness-guard =
+        (nixpkgs.legacyPackages.${system}).runCommand "freshness-guard-test"
+          {
+            nativeBuildInputs = with nixpkgs.legacyPackages.${system}; [
+              git
+              shellcheck
+            ];
+          }
+          ''
+            shellcheck -s bash ${./tests/freshness-guard.sh}
+            bash ${./tests/freshness-guard.sh} ${./scripts/freshness-guard.sh}
+            touch "$out"
+          '';
+
       live-checks =
         (nixpkgs.legacyPackages.${system}).runCommand "live-checks-test"
           { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
