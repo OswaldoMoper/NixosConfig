@@ -463,6 +463,25 @@ stops_at 8c/8; in_order 'systemctl stop app$' '--database --empty users' 'system
 run "without a backup a table gone stops at 8b" GATE_BACKUP_BIN= GATE_SCHEMA_BIN= \
   FAKE_CENSUS_AFTER='table app users\nrows users 5\nfiles uploads 3\n'
 stops_at 8b/8; not_reached 8c/8; not_called '--restore'
+run "a count unreadable after the deploy is said, not taken for a loss" \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nfiles uploads 3\n'
+passes; says "could not count users after the deploy"; not_reached 8c/8; not_called '^sleep|--restore'
+run "a restore that succeeds but leaves the database new stops at 8c, with the retry command" \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nrows users 0\nfiles uploads 3\n' \
+  FAKE_CENSUS_RESTORED='table app users\ntable app posts\nrows users 0\nfiles uploads 3\n'
+stops_at 8c/8; exits 1; called '^backup --restore app --database --empty users '
+says "putting it back did not complete"; says "--database --empty users /etc/backup.json"
+run "a stop that fails at 8c restores nothing and stops there" FAKE_STOP_RC=1 \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nrows users 0\nfiles uploads 3\n'
+stops_at 8c/8; exits 1; not_called '^backup --restore|systemctl start'; says "could not stop app; nothing was restored"
+run "GATE_SHRINK_OK excuses rows and files but not a table" GATE_SHRINK_OK="users uploads" \
+  FAKE_CENSUS_AFTER='table app users\nrows users 3\nfiles uploads 1\n'
+stops_at 8b/8; exits 1; not_called '--restore'; says "nobody said it would: posts"
+run "a database behind with uploads missing gets only the uploads back, and says how to replace the database" \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nrows users 3\nfiles uploads 1\n' \
+  FAKE_CENSUS_RESTORED='table app users\ntable app posts\nrows users 3\nfiles uploads 3\n'
+stops_at 8c/8; exits 1; called '^backup --restore app --uploads /etc/backup\.json$'; not_called '--database --empty'
+says "the database is behind rather than new"; says "--database --replace /etc/backup.json"; not_says "uploads still missing"
 
 finish
 echo "$((cases - failures)) of $cases cases pass"
