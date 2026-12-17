@@ -242,6 +242,11 @@
         inherit fixture myLib;
       };
 
+      run-local = import ./tests/run-local.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        inherit fixture myLib;
+      };
+
       modules-alone = import ./tests/modules-alone.nix {
         inherit nixpkgs inputs;
         pkgs = nixpkgs.legacyPackages.${system};
