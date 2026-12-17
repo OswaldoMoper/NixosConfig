@@ -119,6 +119,7 @@ EOF
 for g in fresh pins caches pre access verify; do
   fake "guard-$g" <<EOF
 echo "guard $g \$*" >> "\$CALLS"
+echo "guard-env $g LIVE_SSH_USER=\${LIVE_SSH_USER-} ACCESS_SSH_USER=\${ACCESS_SSH_USER-} ACCESS_SSH_CONFIG=\${ACCESS_SSH_CONFIG-}" >> "\$CALLS"
 exit "\${FAKE_${g^^}_RC:-0}"
 EOF
 done
@@ -158,16 +159,27 @@ finish() {
   name=""
 }
 
-# run NAME [VAR=value ...]: one gate run, judged by the assertions after it.
+# run NAME [VAR=value ...] [-- ARG ...]: one gate run, judged by the assertions
+# after it; each ARG goes to the gate itself.
 run() {
   finish
   name="$1" problems="" rc=0
   shift
+  local vars=() args=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" = -- ]; then
+      shift
+      args=("$@")
+      break
+    fi
+    vars+=("$1")
+    shift
+  done
   rm -rf "$work/state" && mkdir "$work/state"
   : > "$calls"
   out="$(cd "$work" && env -i PATH="$bin:$PATH" HOME="$work" TMPDIR="$work" \
-    CALLS="$calls" STATE="$work/state" BUILT="$built" "${base[@]}" "$@" \
-    bash -euo pipefail "$gate_sh" 2>&1)" || rc=$?
+    CALLS="$calls" STATE="$work/state" BUILT="$built" "${base[@]}" ${vars[@]+"${vars[@]}"} \
+    bash -euo pipefail "$gate_sh" ${args[@]+"${args[@]}"} 2>&1)" || rc=$?
   last="$(grep '^=== ' <<< "$out" | tail -n 1 | cut -d' ' -f2)" || true
 }
 
@@ -281,6 +293,15 @@ called '^NIX_SSHOPTS=-o BatchMode=yes -o ConnectTimeout=10 -F /etc/ssh-deploy$'
 called '^ssh -F /etc/ssh-deploy '; called '^deploy .*--ssh-opts -F /etc/ssh-deploy'
 run "GATE_SSH_USER reaches the copy and deploy" GATE_SSH_USER=deployer GATE_HOST_USER=deployer
 passes; called '^nix copy .*--to ssh://deployer@web\.example '; called '^deploy .*--ssh-user deployer'
+run "GATE_SSH_USER and GATE_SSH_CONFIG reach the guards" "${no_extras[@]}" GATE_SSH_USER=deployer \
+  GATE_SSH_CONFIG=/etc/ssh-deploy
+passes; called '^guard-env pre LIVE_SSH_USER=deployer '
+called '^guard-env access .*ACCESS_SSH_USER=deployer ACCESS_SSH_CONFIG=/etc/ssh-deploy$'
+run "arguments after the node reach deploy" "${no_extras[@]}" -- --confirm-timeout 60
+passes; called '^deploy --skip-checks \.#web --confirm-timeout 60$'
+run "the caller's --ssh-opts comes after GATE_SSH_CONFIG's, so it wins" "${no_extras[@]}" \
+  GATE_SSH_CONFIG=/etc/ssh-deploy -- --ssh-opts '-F /etc/mine'
+passes; called '^deploy .*--ssh-opts -F /etc/ssh-deploy .*--ssh-opts -F /etc/mine$'
 
 # What the gate says for each code of the schema program.
 plan_verdict=(
