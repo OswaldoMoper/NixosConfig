@@ -173,9 +173,15 @@
         modules = myLib.nixFilesIn ./nixosModules;
       };
     };
-    packages.${system}.sentinel-vm-test = import ./tests/sentinel-vm.nix {
-      pkgs = nixpkgs.legacyPackages.${system};
-      module = ./nixosModules/sentinel.nix;
+    packages.${system} = {
+      sentinel-vm-test = import ./tests/sentinel-vm.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        module = ./nixosModules/sentinel.nix;
+      };
+      postgresql-vm-test = import ./tests/postgresql-vm.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        module = ./nixosModules/postgresql.nix;
+      };
     };
     nixosModules = myLib.nixFilesIn ./nixosModules;
   };
