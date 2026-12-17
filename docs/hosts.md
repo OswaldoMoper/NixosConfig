@@ -190,7 +190,7 @@ in {
   };
   environment.systemPackages = [
     # ... other pkgs
-    inputs.deploy-rs.defaultPackage.${pkgs.system}
+    inputs.deploy-rs.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
 
   # Optional
@@ -199,7 +199,7 @@ in {
     profiles.system = {
       sshUser = "omoper";
       user = "root";
-      path = deploy-rs.lib.activate.nixos self.nixosConfigurations.Server;
+      path = inputs.deploy-rs.lib.${system}.activate.nixos self.nixosConfigurations.Server;
     };
   };
   # Optional
@@ -373,11 +373,11 @@ Servers typically enable:
     profiles.system = {
       sshUser = "omoper";
       user = "root";
-      path = deploy-rs.lib.activate.nixos self.nixosConfigurations.Server;
+      path = inputs.deploy-rs.lib.${system}.activate.nixos self.nixosConfigurations.Server;
     };
   };
   environment.systemPackages = [
-    inputs.deploy-rs.defaultPackage.${pkgs.system}
+    inputs.deploy-rs.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
 }
 ```
