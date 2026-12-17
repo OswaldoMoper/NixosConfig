@@ -30,6 +30,8 @@ alerts = {
 | `sites.<name>` | a name to watch. Declaring it is enough: `{ }` |
 | `sites.<name>.enable` | `false` leaves out a name something else declared, such as one of webStack's |
 | `sites.<name>.proxied` | the name resolves to a proxy rather than to this machine, so it is not held to `hostAddresses` |
+| `sites.<name>.addresses` | the addresses this name must resolve to, for a name another machine serves. `null` by default, which holds it to `hostAddresses` unless it is `proxied`. A list of strings; it cannot be empty, nor set on a proxied name |
+| `sites.<name>.machineAddress` | the origin asked over plain http when this name fails, for a name another machine serves. `null` by default, which uses `machineAddress` |
 | `hostAddresses` | what every name that is not proxied must resolve to. Empty accepts any, which leaves a name pointed somewhere else unnoticed |
 | `machineAddress` | the origin asked over plain http when a name fails, to tell the name from the machine. `127.0.0.1` by default, which is right only when the watcher runs on the machine it watches |
 | `controls` | URLs of sites that are not watched, asked first. When none answers, the pass logs `Cannot look`, judges nothing and leaves every count of bad checks alone. Empty by default; set, it needs a cattleServer that knows `controls` |
