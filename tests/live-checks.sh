@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the census of the live checks on this machine (LIVE_LOCAL=1) against a
-# fake sudo, and checks what it prints for each directory of census.files.
+# Runs the live checks against a fake ssh, sudo and psql: the census on this
+# machine (LIVE_LOCAL=1), and the pre-deploy checks through the fake ssh.
 #
 #   bash tests/live-checks.sh scripts/live-checks.sh
 set -euo pipefail
@@ -12,23 +12,65 @@ bin="$work/bin"
 mkdir -p "$bin"
 bash_path="$(command -v bash)"
 
-# Logs each call. FAKE_SUDO_FAIL refuses every command, as sudo -n does with
-# no rule for the account; FAKE_LS_FAIL fails only the listing, as for a
-# directory that is there and cannot be read.
-{ printf '#!%s\n' "$bash_path"; cat; } > "$bin/sudo" <<'EOF'
+fake() {
+  { printf '#!%s\n' "$bash_path"; cat; } > "$bin/$1"
+  chmod +x "$bin/$1"
+}
+
+# Each fake logs one line to $CALLS.
+#
+# FAKE_SSH_ERR makes ssh fail with that message, as it does before running
+# anything; otherwise the remote command runs here, under the fake sudo.
+fake ssh <<'EOF'
+echo "ssh $*" >> "$CALLS"
+if [ -n "${FAKE_SSH_ERR:-}" ]; then
+  echo "$FAKE_SSH_ERR" >&2
+  exit 255
+fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o | -F) shift 2 ;; *) break ;; esac
+done
+shift
+exec sh -c "$*"
+EOF
+# FAKE_SUDO_FAIL refuses every command, as sudo -n does with no rule for the
+# account; FAKE_LS_FAIL fails only the listing, as for a directory that is
+# there and cannot be read.
+fake sudo <<'EOF'
 echo "sudo $*" >> "$CALLS"
 if [ "${FAKE_SUDO_FAIL:-0}" = 1 ]; then
   echo 'sudo: a password is required' >&2
   exit 1
 fi
 [ "$1" = -n ] && shift
+[ "$1" = -u ] && shift 2
 if [ "$1" = ls ] && [ "${FAKE_LS_FAIL:-0}" = 1 ]; then
   echo "ls: cannot open directory: Permission denied" >&2
   exit 2
 fi
 exec "$@"
 EOF
-chmod +x "$bin/sudo"
+# Called as psql -tAc <query> [database]. FAKE_PSQL_DOWN is a server that is
+# not answering; FAKE_PG_NUM is server_version_num; FAKE_PG_ROLES and
+# FAKE_PG_DATABASES are the names that exist, space-separated.
+fake psql <<'EOF'
+echo "psql $*" >> "$CALLS"
+if [ "${FAKE_PSQL_DOWN:-0}" = 1 ]; then
+  echo 'psql: error: connection to server on socket failed: No such file or directory' >&2
+  exit 2
+fi
+name="${2#*=\'}"
+name="${name%\'}"
+case "$2" in
+  'SHOW server_version_num') echo "${FAKE_PG_NUM-160004}" ;;
+  'SELECT 1') echo 1 ;;
+  'SELECT 1 FROM pg_roles WHERE rolname='*)
+    case " ${FAKE_PG_ROLES-} " in *" $name "*) echo 1 ;; esac ;;
+  'SELECT 1 FROM pg_database WHERE datname='*)
+    case " ${FAKE_PG_DATABASES-} " in *" $name "*) echo 1 ;; esac ;;
+esac
+exit 0
+EOF
 
 full="$work/full"
 empty="$work/empty"
@@ -36,37 +78,60 @@ gone="$work/gone"
 mkdir -p "$full" "$empty"
 touch "$full/a" "$full/.b"
 
+# Data dirs: one holding a version 16 cluster, one with no cluster, one absent.
+data16="$work/data16"
+data_empty="$work/data-empty"
+data_gone="$work/data-gone"
+mkdir -p "$data16" "$data_empty"
+echo 16 > "$data16/PG_VERSION"
+
 failures=0
 out=""
+err=""
+rc=0
 case_name=""
 
+failed() {
+  printf 'FAIL %s: %s\n' "$case_name" "$1"
+  failures=$((failures + 1))
+}
+
 # The way the deploy runs it: the script body under writeShellApplication's
-# errexit, nounset and pipefail.
-run() {
+# errexit, nounset and pipefail. Leaves stdout in $out, stderr in $err and the
+# exit code in $rc.
+live() {
   case_name="$1"
   shift
   : > "$work/calls"
-  out="$(env PATH="$bin:$PATH" CALLS="$work/calls" LIVE_NODE=node LIVE_MODE=census \
-    LIVE_SSH_USER=admin LIVE_HOST=host LIVE_LOCAL=1 "$@" \
-    bash -euo pipefail "$checks_sh" 2>/dev/null)" || {
-    printf 'FAIL %s: the census exited %s\n' "$case_name" "$?"
-    failures=$((failures + 1))
-  }
+  rc=0
+  env PATH="$bin:$PATH" CALLS="$work/calls" LIVE_NODE=node \
+    LIVE_SSH_USER=admin LIVE_HOST=host "$@" \
+    bash -euo pipefail "$checks_sh" > "$work/out" 2> "$work/err" || rc=$?
+  out="$(cat "$work/out")"
+  err="$(cat "$work/err")"
+}
+
+run() {
+  live "$1" LIVE_MODE=census LIVE_LOCAL=1 "${@:2}"
+  if [ "$rc" -ne 0 ]; then failed "the census exited $rc"; fi
+}
+
+# Through the fake ssh, pinning major 16 over a data dir that holds a 16 cluster.
+pre() {
+  live "$1" LIVE_MODE=pre-deploy LIVE_PG_MAJOR=16 LIVE_DATA_DIR="$data16" "${@:2}"
 }
 
 prints() {
   if [ "$out" != "$(printf '%b' "$1")" ]; then
-    printf 'FAIL %s: printed\n%s\nexpected\n%b\n' "$case_name" "$out" "$1"
-    failures=$((failures + 1))
+    failed "$(printf 'printed\n%s\nexpected\n%b' "$out" "$1")"
   fi
 }
 
-called() {
-  if ! grep -qE -- "$1" "$work/calls"; then
-    printf 'FAIL %s: no call matched %s\n' "$case_name" "$1"
-    failures=$((failures + 1))
-  fi
-}
+exits() { [ "$rc" -eq "$1" ] || failed "exited $rc, expected $1"; }
+says() { grep -qF -- "$1" <<< "$out$err" || failed "never said: $1"; }
+not_says() { ! grep -qF -- "$1" <<< "$out$err" || failed "said: $1"; }
+called() { grep -qE -- "$1" "$work/calls" || failed "no call matched $1"; }
+not_called() { ! grep -qE -- "$1" "$work/calls" || failed "a call matched $1"; }
 
 run "a directory with entries is counted through sudo -n" LIVE_CENSUS_FILES="$full"
 prints "files $full 2"
@@ -81,8 +146,94 @@ prints "files $full unknown\nfiles $gone unknown"
 run "a directory that is there and cannot be listed is not an answer" LIVE_CENSUS_FILES="$full" FAKE_LS_FAIL=1
 prints "files $full unknown"
 
+pre "a host that does not answer is unreachable, and nothing else is asked" \
+  FAKE_SSH_ERR="ssh: connect to host host port 22: Connection timed out"
+exits 1
+says "cannot reach admin@host over ssh"
+not_says "could not authenticate"
+not_called "^psql"
+
+pre "Permission denied is a host reached that refused the key, not an unreachable one" \
+  FAKE_SSH_ERR="admin@host: Permission denied (publickey)."
+exits 1
+says "reached admin@host, but could not authenticate without a prompt"
+not_says "cannot reach"
+not_called "^psql"
+
+pre "LIVE_LOCAL asks this machine without ssh, which would fail here" \
+  LIVE_LOCAL=1 FAKE_SSH_ERR="ssh: connect to host host port 22: Connection timed out"
+exits 0
+says "running on the machine itself"
+not_called "^ssh "
+called "^psql -tAc SHOW server_version_num\$"
+
+pre "the pinned major over a data dir that is there passes"
+exits 0
+says "postgres major 16 matches the pin"
+says "data dir $data16 exists"
+called "^sudo -u postgres test -d $data16\$"
+
+pre "a server_version_num that is not a number is unreadable" FAKE_PG_NUM=
+exits 1
+says "could not read server_version_num (got '')"
+
+pre "another major over a data dir holding the pinned one orphans the live cluster" FAKE_PG_NUM=150004
+exits 1
+says "postgres major is 15 but the config pins 16, and $data16 already holds a version 16 cluster"
+
+pre "another major over a data dir with no cluster and no backup asks for GATE_MIGRATE" \
+  FAKE_PG_NUM=150004 LIVE_DATA_DIR="$data_empty"
+exits 1
+says "and $data_empty holds no cluster: deploying would start an empty one"
+says "GATE_SKIP_PREFLIGHT=1 GATE_MIGRATE=1"
+not_says "declares a backup"
+
+pre "another major over a data dir with no cluster and a backup points at the restore" \
+  FAKE_PG_NUM=150004 LIVE_DATA_DIR="$data_empty" LIVE_HAS_BACKUP=1
+exits 1
+says "This node declares a backup, so re-run with GATE_SKIP_PREFLIGHT=1"
+not_says "GATE_MIGRATE"
+
+pre "a data dir that is not there fails" LIVE_DATA_DIR="$data_gone"
+exits 1
+says "data dir $data_gone is missing"
+
+pre "a role and a database only under their old names will be renamed" \
+  LIVE_ROLE_RENAMES=olduser=newuser LIVE_RENAMES=olddb=newdb \
+  FAKE_PG_ROLES=olduser FAKE_PG_DATABASES=olddb
+exits 0
+says "role olduser is there and will be renamed to newuser"
+says "database olddb is there and will be renamed to newdb"
+
+pre "a role and a database only under their new names are already renamed" \
+  LIVE_ROLE_RENAMES=olduser=newuser LIVE_RENAMES=olddb=newdb \
+  FAKE_PG_ROLES=newuser FAKE_PG_DATABASES=newdb
+exits 0
+says "role newuser is already renamed"
+says "database newdb is already renamed"
+
+pre "a role and a database under neither name warn and pass" \
+  LIVE_ROLE_RENAMES=olduser=newuser LIVE_RENAMES=olddb=newdb
+exits 0
+says "WARN  neither role olduser nor newuser exists"
+says "WARN  neither database olddb nor newdb exists"
+
+pre "a role and a database under both names fail" \
+  LIVE_ROLE_RENAMES=olduser=newuser LIVE_RENAMES=olddb=newdb \
+  FAKE_PG_ROLES="olduser newuser" FAKE_PG_DATABASES="olddb newdb"
+exits 1
+says "FAIL  both roles olduser and newuser exist"
+says "FAIL  both databases olddb and newdb exist"
+
+pre "a postgres that does not answer is not read as nothing to rename" \
+  LIVE_PG_MAJOR= LIVE_ROLE_RENAMES=olduser=newuser LIVE_RENAMES=olddb=newdb FAKE_PSQL_DOWN=1
+exits 1
+says "postgres is not answering"
+not_says "neither"
+not_called "rolname=|datname="
+
 if [ "$failures" -gt 0 ]; then
   printf '%s failure(s)\n' "$failures"
   exit 1
 fi
-printf 'live-checks census: all cases passed\n'
+printf 'live-checks: all cases passed\n'
