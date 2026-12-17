@@ -18,7 +18,7 @@ nixpkgs.lib.nixosSystem {
             redirects = [ "www.demo.example.org" ];
             port = 3000;
             default = true;
-            package = pkgs.writeShellScriptBin "demo-wrapped" "exit 0";
+            package = import ./demo-app.nix pkgs;
             environment = {
               PGHOST = "127.0.0.1";
               PGDATABASE = "demo";
