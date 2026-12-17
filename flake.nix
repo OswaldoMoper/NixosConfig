@@ -161,6 +161,11 @@
         inherit fixture;
       };
 
+      alerts = import ./tests/alerts.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        inherit fixture;
+      };
+
       postgresql = import ./tests/postgresql.nix {
         pkgs = nixpkgs.legacyPackages.${system};
         inherit fixture;
