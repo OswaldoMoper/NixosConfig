@@ -44,6 +44,10 @@
       ];
     };
     nixosConfigurations = lib.mapAttrs (name: _: mkHost name) (myLib.nixFilesIn hostDir);
+    fixture = import ./tests/fixture/host.nix {
+      inherit nixpkgs system modules;
+      specialArgs = { inherit self inputs nixpkgs nixos-wsl; };
+    };
   in {
     inherit nixosConfigurations;
     lib = myLib;
@@ -70,6 +74,10 @@
                 nixosConfigurations.${name}.config.system.build.toplevel.drvPath
             }")
             (lib.attrNames nixosConfigurations));
+
+      fixture =
+        (nixpkgs.legacyPackages.${system}).writeText "fixture-toplevel"
+          (builtins.unsafeDiscardStringContext fixture.config.system.build.toplevel.drvPath);
 
       scripts =
         (nixpkgs.legacyPackages.${system}).runCommand "shellcheck-scripts"

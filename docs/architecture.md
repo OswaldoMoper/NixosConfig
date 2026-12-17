@@ -37,6 +37,7 @@ What each check sees:
 | | |
 | --- | --- |
 | `checks.hosts` | forces `system.build.toplevel.drvPath` for **every** host in `hosts/`. That is an *evaluation*, not a build: assertions fire, option types are enforced, and a module that no longer evaluates fails here rather than in the consuming flake after a push |
+| `checks.fixture` | forces the same `drvPath` for `tests/fixture/host.nix`, a host outside `hosts/` built from the same module list plus the cattleServer stand-in: `webStack` behind nginx with a managed app that has a database, `default`, `rateLimit` and `behindCloudflare`; `postgresql` with `ensure` and `authRules`; `watcher`, `alerts` and `sentinel`; and a full `deployment`, with stub packages. Evaluation only, like `hosts`, and no deploy node |
 | `checks.scripts` | shellcheck over all of `scripts/` |
 | `checks.deploy-gate` | runs `scripts/deploy-gate.sh` through `tests/deploy-gate.sh`, against fake ssh, nix, deploy, guards, census and backup: where each case stops and what it ran |
 | `checks.live-checks` | runs the census of `scripts/live-checks.sh` through `tests/live-checks.sh`, on this machine against a fake `sudo`: what it prints for a directory with entries, an empty one, a missing one and one it cannot list |
