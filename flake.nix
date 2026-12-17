@@ -174,6 +174,15 @@
             touch "$out"
           '';
 
+      rebuild-gate =
+        (nixpkgs.legacyPackages.${system}).runCommand "rebuild-gate-test"
+          { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
+          ''
+            shellcheck -s bash ${./tests/rebuild-gate.sh}
+            bash ${./tests/rebuild-gate.sh} ${./scripts/rebuild-gate.sh}
+            touch "$out"
+          '';
+
       live-checks =
         (nixpkgs.legacyPackages.${system}).runCommand "live-checks-test"
           { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
