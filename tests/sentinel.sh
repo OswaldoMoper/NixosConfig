@@ -155,6 +155,15 @@ mails 'new process outside the store: /opt/miner'; mails 'new executable in a te
 pass "what a failed mail reported is reported again"
 ok; mails 'new process outside the store: /opt/miner'; learned 'proc	/opt/miner	'
 
+echo 'echo hi' > "$root/var/tmp/z" && chmod +x "$root/var/tmp/z"
+pass "an executable in /var/tmp mails when new"
+ok; mails 'new executable in a temporary directory: /var/tmp/z'
+
+printf 'Oct 27 02:00:00 box sshd-session[9]: Accepted publickey for admin from 2001:db8:1:2::5 port 1 ssh2: ED25519 SHA256:aaa\n' > "$work/journal"
+pass "a known key from a new IPv6 address mails its /32 network, not the key"
+ok; mails 'new ssh network: admin 2001:db8::/32'; not_mails 'new ssh key'; learned 'ssh-net	admin 2001:db8::/32'
+: > "$work/journal"
+
 finish
 echo "$((cases - failures)) of $cases cases pass"
 [ "$failures" -eq 0 ]
