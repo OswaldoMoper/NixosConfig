@@ -10,19 +10,13 @@ let
     options = {
       networking.hostName = lib.mkOption { type = lib.types.str; };
       systemd.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
-      services.cattleServer = {
-        enable = lib.mkOption { type = lib.types.bool; default = false; };
-        user = lib.mkOption { type = lib.types.str; default = "cattleserver"; };
-        stateDir = lib.mkOption { type = lib.types.str; default = "/var/lib/cattleServer"; };
-        settingsFile = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
-        settings = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
-      };
     };
   };
 
   host = module: (lib.evalModules {
     modules = [
       "${nixpkgs}/nixos/modules/misc/assertions.nix"
+      ./fixture/cattle-server.nix
       standIn
       ../nixosModules/watcher.nix
       { _module.args.pkgs = pkgs; networking.hostName = "watcher-test"; watcher.enable = true; }
