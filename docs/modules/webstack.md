@@ -241,7 +241,7 @@ Each app in `nginx.apps` or `tunnel.apps` has:
 | `burst` | unsigned integer | from `kind` | Requests beyond that rate served at once, before the next one is refused |
 | `exempt` | list of string | `[]` | Addresses or CIDR ranges this limit never counts |
 
-A limit name may hold only letters, digits, `_` and `-`; every route must start with `/`, and a route can belong to only one limit of the app. These are evaluation-time assertions.
+What a name, a route and its paths may hold is checked at evaluation; see Validations.
 
 How it renders in nginx, per limit:
 
@@ -425,18 +425,26 @@ their own module owns the unit.
 
 ## Validations
 
-The module enforces:
+The module enforces, in the order the code checks them:
 
 - The `email` must not be empty
+- An app that declares a `database` needs the `postgresql` module imported and `postgresql.enable` set — otherwise nothing would create it and the unit starts and fails to connect, which reads as an app bug
+- A `kind = "profile"` app that sets `umask` must also name its `unit`: the unit name cannot be derived from the app name, so the setting would be dropped without a word
+- Every app's `database.name` must appear in `services.postgresql.ensureDatabases`. `database.provision = false` is how this fails: the app declares a database and nothing creates it
+- Every app's `database.user` must be one of the names in `services.postgresql.ensureUsers`, for the same reason
 - Every app with `kind = "managed"` must have a `package`
-- `nginx.apps` or `tunnel.apps` must not be empty when `nginx` or `tunnel` enabled respectively
-- All app ports must be unique
-- All app domains must be unique
-- All app names must be unique
-- If tunnel is enabled -> must be apps on `tunnels.apps`
-- If nginx is enabled -> must be apps on `nginx.apps`
+- There must be at least one app, or SSH enabled through the tunnel
+- With `tunnel.enable`, there must be an app in `tunnel.apps` or `tunnel.ssh.enable` set. SSH alone is enough
+- With `nginx.enable`, `nginx.apps` must not be empty
+- With `tunnel.ssh.enable`, `tunnel.enable` must be on as well
+- With `tunnel.ssh.enable`, `tunnel.ssh.domain` must not be empty
+- All app ports, and the SSH port when SSH is enabled, must be unique
+- Every route in an app's `rateLimit.<name>.paths` must start with `/`
+- A route can belong to only one of an app's `rateLimit` entries
+- A `rateLimit` name may hold only letters, digits, `_` and `-`
 - At most one app may set `default = true`. Either `kind` may take it: `default_server` is a flag nginx puts on each of a virtualHost's listen directives, so it does not matter whether webStack or the app's own module wrote them
-- An app that declares a `database` needs the `postgresql` module imported and `postgresql.enable` — otherwise the unit starts and fails to connect, which reads as an app bug
+- All domains must be unique across app domains, aliases, `nginx.redirects` and the SSH domain. An alias counts because it is a name this machine answers on
+- All app names must be unique
 - **No virtualHost may list the same `addr:port` twice.** `listen` is a `listOf`, so two definitions **concatenate** rather than override: a `kind = "profile"` app whose own module already serves TLS, given `tls = true` here as well, declares 443 twice over. nginx answers that with `[emerg] a duplicate listen` and does not start — measured — so this assertion turns a machine that comes up without a web server into an evaluation error
 
 These are implemented via Nix assertions.
