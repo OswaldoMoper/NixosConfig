@@ -43,6 +43,44 @@ let
     };
   } ]; }).config;
   ingress = useNginx: (tunnelled useNginx).services.cloudflared.tunnels.main.ingress;
+  # A provisioned database, one that is not, and a secret without a vmValue.
+  bridged = (fixture.extendModules { modules = [
+    (app "15" {
+      database = { name = "extra15"; user = "extra15"; };
+      secrets.extra15-env.file = pkgs.writeText "extra15-env.age" "not a secret";
+    })
+    (app "16" { database = { name = "extra16"; user = "extra16"; provision = false; }; })
+  ]; }).config;
+  ensured = map (e: e.database) bridged.postgresql.ensure;
+  # webStack with none of the modules it writes into: no postgresql, watcher, vm nor agenix.
+  alone = import (pkgs.path + "/nixos/lib/eval-config.nix") {
+    system = pkgs.stdenv.hostPlatform.system;
+    modules = [
+      ../nixosModules/webstack.nix
+      {
+        boot.isContainer = true;
+        networking.hostName = "alone";
+        system.stateVersion = "25.05";
+        users.users.admin.isNormalUser = true;
+        webStack = {
+          enable = true;
+          email = "admin@example.org";
+          nginx = {
+            enable = true;
+            redirects."old.example.org" = "https://alone.example.org";
+            apps = [ {
+              name = "alone";
+              domain = "alone.example.org";
+              aliases = [ "alone.example.net" ];
+              port = 3000;
+              package = pkgs.hello;
+              secrets.alone-env = { file = pkgs.writeText "alone-env.age" "not a secret"; vmValue = "x"; };
+            } ];
+          };
+        };
+      }
+    ];
+  };
 
   cases = {
     "the fixture trips no webStack assertion" =
@@ -163,6 +201,29 @@ let
       (ingress false)."shell.example.org" == "ssh://localhost:22";
     "a tunnel app's vhost through nginx has no ACME" =
       !(tunnelled true).services.nginx.virtualHosts."tun.example.org".enableACME;
+    "an app database with provision is added to postgresql.ensure" =
+      lib.elem { database = "demo"; role = "demo"; owner = true; passwordFile = "/run/agenix/demo-db-password"; }
+        (map (e: { inherit (e) database role owner passwordFile; }) cfg.postgresql.ensure);
+    "only the provisioned app databases are added to postgresql.ensure" =
+      lib.elem "extra15" ensured && !(lib.elem "extra16" ensured);
+    "watcher.sites gains each nginx app's domain, aliases and redirects and each nginx redirect" =
+      lib.sort lib.lessThan (lib.attrNames cfg.watcher.sites) == [
+        "demo.example.net" "demo.example.org" "mirror.example.com" "old.example.org"
+        "profile.example.net" "profile.example.org" "status.example.net"
+        "www.demo.example.org" "www.profile.example.org"
+      ];
+    "a tunnel app is not added to watcher.sites" =
+      !((tunnelled true).watcher.sites ? "tun.example.org")
+      && !((tunnelled true).watcher.sites ? "shell.example.org");
+    "each vmValue goes to vm.secretValues and nothing else does" =
+      bridged.vm.secretValues == { demo-env = "DEMO_PGPASS=vmtest"; demo-db-password = "vmtest"; };
+    "an app secret reaches age.secrets with its file and owner and without vmValue" =
+      lib.hasSuffix "-demo-db-password.age" (toString cfg.age.secrets.demo-db-password.file)
+      && cfg.age.secrets.demo-db-password.owner == "postgres"
+      && !(cfg.age.secrets.demo-db-password ? vmValue)
+      && lib.hasSuffix "-extra15-env.age" (toString bridged.age.secrets.extra15-env.file);
+    "webStack evaluates without postgresql, watcher, vm and agenix" =
+      (builtins.tryEval (builtins.unsafeDiscardStringContext alone.config.system.build.toplevel.drvPath)).success;
   };
 
   report = lib.concatStrings (lib.mapAttrsToList (name: ok: "${if ok then "ok   " else "FAIL "} ${name}\n") cases);
