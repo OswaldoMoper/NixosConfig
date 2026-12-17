@@ -147,6 +147,11 @@
 
       rate-limit = import ./tests/rate-limit.nix { pkgs = nixpkgs.legacyPackages.${system}; };
 
+      webstack = import ./tests/webstack.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        inherit fixture;
+      };
+
       modules-alone = import ./tests/modules-alone.nix {
         inherit nixpkgs inputs;
         pkgs = nixpkgs.legacyPackages.${system};
