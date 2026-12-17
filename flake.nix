@@ -186,6 +186,11 @@
         pkgs = nixpkgs.legacyPackages.${system};
         modules = myLib.nixFilesIn ./nixosModules;
       };
+
+      user = import ./tests/user.nix {
+        inherit nixpkgs inputs;
+        pkgs = nixpkgs.legacyPackages.${system};
+      };
     };
     packages.${system} = {
       sentinel-vm-test = import ./tests/sentinel-vm.nix {
