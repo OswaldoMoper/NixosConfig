@@ -267,6 +267,11 @@
         pkgs = nixpkgs.legacyPackages.${system};
         module = ./nixosModules/postgresql.nix;
       };
+      fixture-vm-test = import ./tests/fixture-vm.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        inherit fixture modules;
+        specialArgs = { inherit self inputs nixpkgs nixos-wsl; };
+      };
     };
     nixosModules = myLib.nixFilesIn ./nixosModules;
   };
