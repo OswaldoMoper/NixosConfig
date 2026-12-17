@@ -122,6 +122,21 @@
             touch "$out"
           '';
 
+      pins-guard =
+        (nixpkgs.legacyPackages.${system}).runCommand "pins-guard-test"
+          {
+            nativeBuildInputs = with nixpkgs.legacyPackages.${system}; [
+              git
+              jq
+              shellcheck
+            ];
+          }
+          ''
+            shellcheck -s bash ${./tests/pins-guard.sh}
+            bash ${./tests/pins-guard.sh} ${./scripts/pins-guard.sh}
+            touch "$out"
+          '';
+
       live-checks =
         (nixpkgs.legacyPackages.${system}).runCommand "live-checks-test"
           { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
