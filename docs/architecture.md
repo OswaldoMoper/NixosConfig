@@ -32,7 +32,7 @@ Deploys **build where you run them** and only copy the closure, so the servers n
 
 ## What `nix flake check` here does and does not see
 
-Six checks:
+What each check sees:
 
 | | |
 | --- | --- |
@@ -72,7 +72,7 @@ None of the three pieces is required, and one appears only for a measured reason
 | --- | --- |
 | `nixosModules/` | the product: options other flakes consume; a module that split keeps its pieces in `nixosModules/<mod>/` |
 | `lib/` | `default.nix` keeps `nixFilesIn` and `appModules` and re-exports the rest, one file per job: `deploy.nix` (`mkPreDeployApps`, `mkDeployNodes`), `vm.nix` (`mkVmApps`), `local.nix` (`mkLocalRunApps`); `units.nix` (`unitOf`, `appUnitsOf`) takes no arguments, so `nixosModules/deployment.nix` imports it too |
-| `scripts/` | the two gates, their guards, and the database rename |
+| `scripts/` | the two gates, their guards, the database rename, the census (`live-checks`), `sentinel`, `watch-alert` and `run-local` |
 | `hosts/` | this repo's own machines — currently one |
 | `hmProfiles/` | per-user Home Manager profiles; searched via `hmProfiles.dirs`, and a consumer's own directory wins |
 
