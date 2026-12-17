@@ -31,18 +31,7 @@
         nixos-wsl.nixosModules.default
         home-manager.nixosModules.home-manager
         agenix.nixosModules.default
-        (import ./nixosModules/common.nix)
-        (import ./nixosModules/graphical.nix)
-        (import ./nixosModules/webstack.nix)
-        (import ./nixosModules/postgresql.nix)
-        (import ./nixosModules/tmux.nix)
-        (import ./nixosModules/user.nix)
-        (import ./nixosModules/deployment.nix)
-        (import ./nixosModules/vscode.nix)
-        (import ./nixosModules/vm.nix)
-        (import ./nixosModules/watcher.nix)
-        (import ./nixosModules/sentinel.nix)
-      ];
+      ] ++ lib.attrValues (myLib.nixFilesIn ./nixosModules);
     hostDir = ./hosts;
     mkHost = hostName: nixpkgs.lib.nixosSystem {
       inherit system;
