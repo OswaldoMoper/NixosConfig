@@ -21,6 +21,7 @@ fake() {
 #
 # FAKE_SSH_ERR makes ssh fail with that message, as it does before running
 # anything; otherwise the remote command runs here, under the fake sudo.
+# FAKE_RUN is a directory standing in for the host's /run.
 fake ssh <<'EOF'
 echo "ssh $*" >> "$CALLS"
 if [ -n "${FAKE_SSH_ERR:-}" ]; then
@@ -31,7 +32,9 @@ while [ "$#" -gt 0 ]; do
   case "$1" in -o | -F) shift 2 ;; *) break ;; esac
 done
 shift
-exec sh -c "$*"
+cmd="$*"
+if [ -n "${FAKE_RUN:-}" ]; then cmd="${cmd//\/run\//$FAKE_RUN/}"; fi
+exec sh -c "$cmd"
 EOF
 # FAKE_SUDO_FAIL refuses every command, as sudo -n does with no rule for the
 # account; FAKE_LS_FAIL fails only the listing, as for a directory that is
@@ -52,7 +55,9 @@ exec "$@"
 EOF
 # Called as psql -tAc <query> [database]. FAKE_PSQL_DOWN is a server that is
 # not answering; FAKE_PG_NUM is server_version_num; FAKE_PG_ROLES and
-# FAKE_PG_DATABASES are the names that exist, space-separated.
+# FAKE_PG_DATABASES are the names that exist, space-separated;
+# FAKE_PG_NAMES_<db> are the tables in public of <db> and FAKE_PG_ROWS_<table>
+# is its row count.
 fake psql <<'EOF'
 echo "psql $*" >> "$CALLS"
 if [ "${FAKE_PSQL_DOWN:-0}" = 1 ]; then
@@ -69,6 +74,12 @@ case "$2" in
   'SELECT 1 FROM pg_database WHERE datname='*)
     case " ${FAKE_PG_DATABASES-} " in *" $name "*) echo 1 ;; esac ;;
   'SELECT count(*) FROM information_schema.tables'*) echo "${FAKE_PG_TABLES-3}" ;;
+  'SELECT count(*) FROM '*)
+    var="FAKE_PG_ROWS_${2##* }"
+    echo "${!var-}" ;;
+  'SELECT tablename'*)
+    var="FAKE_PG_NAMES_${3-}"
+    echo "${!var-}" ;;
   'SELECT datcollversion'*) echo "${FAKE_PG_COLL_BUILT-}" ;;
   'SELECT pg_database_collation_actual_version'*) echo "${FAKE_PG_COLL_NOW-}" ;;
   'SELECT pg_get_userbyid'*) echo "${FAKE_PG_OWNER-}" ;;
@@ -94,6 +105,33 @@ data_empty="$work/data-empty"
 data_gone="$work/data-gone"
 mkdir -p "$data16" "$data_empty"
 echo 16 > "$data16/PG_VERSION"
+
+# Fake /run trees. Every part is a symlink to a file, so two systems point at
+# the same kernel when their links do, whatever their own directories are.
+mkdir -p "$work/store"
+for f in kernel initrd kernel-modules old-kernel old-modules; do touch "$work/store/$f"; done
+# mkrun <dir> <system> <part=file>...
+mkrun() {
+  local dir="$1" system="$2" spec
+  shift 2
+  mkdir -p "$dir/$system"
+  for spec in "$@"; do ln -s "$work/store/${spec#*=}" "$dir/$system/${spec%%=*}"; done
+}
+same_parts=(kernel=kernel initrd=initrd kernel-modules=kernel-modules)
+run_same="$work/run-same"
+mkrun "$run_same" booted-system "${same_parts[@]}"
+mkrun "$run_same" current-system "${same_parts[@]}"
+run_kernel="$work/run-kernel"
+mkrun "$run_kernel" booted-system kernel=old-kernel initrd=initrd kernel-modules=kernel-modules
+mkrun "$run_kernel" current-system "${same_parts[@]}"
+run_two="$work/run-two"
+mkrun "$run_two" booted-system kernel=old-kernel initrd=initrd kernel-modules=old-modules
+mkrun "$run_two" current-system "${same_parts[@]}"
+run_one="$work/run-one"
+mkrun "$run_one" booted-system kernel=kernel
+mkrun "$run_one" current-system kernel=kernel
+run_none="$work/run-none"
+mkdir -p "$run_none"
 
 failures=0
 out=""
@@ -159,6 +197,26 @@ prints "files $full unknown\nfiles $gone unknown"
 
 run "a directory that is there and cannot be listed is not an answer" LIVE_CENSUS_FILES="$full" FAKE_LS_FAIL=1
 prints "files $full unknown"
+
+run "each database's tables in public are listed, in the order the databases are given" \
+  LIVE_DATABASES="appdb otherdb" FAKE_PG_NAMES_appdb="a b" FAKE_PG_NAMES_otherdb=c
+prints "table appdb a\ntable appdb b\ntable otherdb c"
+
+run "rows are counted in the first database only" \
+  LIVE_DATABASES="appdb otherdb" LIVE_CENSUS_ROWS="users orders" \
+  FAKE_PG_ROWS_users=5 FAKE_PG_ROWS_orders=0
+prints "rows users 5\nrows orders 0"
+called "^psql -tAc SELECT count\\(\\*\\) FROM users appdb\$"
+not_called "FROM (users|orders) otherdb"
+
+run "rows with no database listed are counted without naming one" \
+  LIVE_CENSUS_ROWS=users FAKE_PG_ROWS_users=7
+prints "rows users 7"
+called "^psql -tAc SELECT count\\(\\*\\) FROM users\$"
+
+run "a server that does not answer gives no tables and unknown rows" \
+  LIVE_DATABASES=appdb LIVE_CENSUS_ROWS=users FAKE_PSQL_DOWN=1
+prints "rows users unknown"
 
 pre "a host that does not answer is unreachable, and nothing else is asked" \
   FAKE_SSH_ERR="ssh: connect to host host port 22: Connection timed out"
@@ -297,6 +355,32 @@ verify "a role that owns its database passes" \
   LIVE_DB_OWNERS=appdb=approle FAKE_PG_ROLES=approle FAKE_PG_OWNER=approle
 exits 0
 says "role approle exists and owns appdb"
+
+verify "booted and current systems with the same kernel, initrd and modules need no reboot" \
+  FAKE_RUN="$run_same"
+exits 0
+says "ok    booted kernel, initrd and modules match the configuration (3 of 3 comparable)"
+not_says "needs a reboot"
+
+verify "an older kernel than configured warns for the kernel alone and passes" FAKE_RUN="$run_kernel"
+exits 0
+says "WARN  this host is running an older kernel than it is configured with, so it needs a reboot"
+not_says "older kernel,"
+not_says "match the configuration"
+
+verify "several older parts are listed in kernel, initrd, modules order" FAKE_RUN="$run_two"
+exits 0
+says "an older kernel, kernel-modules than it is configured with"
+
+verify "a part missing from both existing systems is read as differing" FAKE_RUN="$run_one"
+exits 0
+says "an older initrd, kernel-modules than it is configured with"
+not_says "older kernel"
+
+verify "a host exposing none of the parts warns that a reboot is unknown" FAKE_RUN="$run_none"
+exits 0
+says "WARN  could not read either of /run/booted-system and /run/current-system, so whether this host needs a reboot is unknown"
+not_says "match the configuration"
 
 if [ "$failures" -gt 0 ]; then
   printf '%s failure(s)\n' "$failures"
