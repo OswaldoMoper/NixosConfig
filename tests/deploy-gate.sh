@@ -50,6 +50,8 @@ case "$*" in
   *deploy-gate/app-units*)
     [ "${FAKE_MARKER_RC:-0}" = 0 ] || exit "$FAKE_MARKER_RC"
     echo "${FAKE_MARKER-app}" ;;
+  *pg_dumpall*) exit "${FAKE_DUMP_RC:-0}" ;;
+  *'psql postgres'*) exit "${FAKE_PSQL_RESTORE_RC:-0}" ;;
   *'systemctl stop'*) exit "${FAKE_STOP_RC:-0}" ;;
   *'systemctl start'*) exit "${FAKE_START_RC:-0}" ;;
 esac
@@ -57,6 +59,7 @@ exit 0
 EOF
 fake scp <<'EOF'
 echo "scp $*" >> "$CALLS"
+[ "${FAKE_SCP_RC:-0}" = 0 ] || exit "$FAKE_SCP_RC"
 for dest; do :; done
 if [ "${FAKE_DUMP_OK:-1}" = 1 ]; then echo '-- PostgreSQL database dump' > "$dest"; else echo 'not a dump' > "$dest"; fi
 EOF
@@ -75,6 +78,7 @@ esac
 EOF
 fake nix-store <<'EOF'
 echo "nix-store $*" >> "$CALLS"
+[ "${FAKE_QR_RC:-0}" = 0 ] || exit "$FAKE_QR_RC"
 echo "$BUILT"
 [ "${FAKE_IN_CLOSURE:-1}" = 0 ] || dirname "$(dirname "$GATE_SCHEMA_BIN")"
 EOF
@@ -167,6 +171,7 @@ run() {
   last="$(grep '^=== ' <<< "$out" | tail -n 1 | cut -d' ' -f2)" || true
 }
 
+exits() { [ "$rc" -eq "$1" ] || bad "exited $rc, expected $1"; }
 bad() { problems="$problems"$'\n'"      - $*"; }
 stops_at() {
   [ "$rc" -ne 0 ] || bad "exited 0, expected a stop at $1"
@@ -307,6 +312,9 @@ passes
 in_order '/bin/schema plan' 'deploy-gate/app-units' '^census$' '^backup --once ' 'sudo systemctl stop app ?$' \
   '/bin/schema apply' '^deploy '
 not_called 'systemctl start'; says "if this gate is cut before step 7, this starts them"
+run "nix-store failing to list the closure stops at 6a, before the census" FAKE_QR_RC=1
+stops_at 6a/8; exits 1; called '^nix-store -qR'; not_called '^census$|^backup|^deploy'
+says "could not read what $built holds; nothing was deployed"
 run "without named SQL nothing is asked or stopped"
 passes; not_called 'deploy-gate/app-units|systemctl'
 run "what stops is what the machine runs, not the new system" "${named[@]}" FAKE_MARKER='legacy app'
@@ -391,6 +399,21 @@ run "a dump that is not one stops at 6b, before the deploy" "${migrate[@]}" FAKE
 stops_at 6b/8; not_called '^deploy'
 run "a version it cannot read after the deploy stops at 7b" "${migrate[@]}" FAKE_MAJOR_AFTER=
 stops_at 7b/8; called '^deploy'; not_called 'psql postgres'
+run "a remote dump that fails stops at 6b, before the download" "${migrate[@]}" FAKE_DUMP_RC=1
+stops_at 6b/8; exits 1; not_called '^scp|^deploy'; says "remote dump failed; nothing was deployed"
+run "a download that fails stops at 6b, before the deploy" "${migrate[@]}" FAKE_SCP_RC=1
+stops_at 6b/8; exits 1; called 'pg_dumpall'; not_called '^deploy'; says "could not download the dump; nothing was deployed"
+run "a restore that fails stops at 7b, keeping the dump and the remote copy" "${migrate[@]}" FAKE_MAJOR_AFTER=160002 \
+  FAKE_PSQL_RESTORE_RC=1
+stops_at 7b/8; exits 1; called '^deploy '; not_called 'rm -f /var/tmp/web\.sql'
+says "restore failed. The dump is at $work/postgres_backup_web.sql"
+run "the dump directory and local copy reach the remote shell and the download" "${migrate[@]}" \
+  FAKE_MAJOR_AFTER=160002 GATE_DUMP_DIR=/srv/dumps GATE_DUMP_LOCAL="$work/kept.sql"
+passes
+in_order 'mkdir -p /srv/dumps && .*pg_dumpall > /srv/dumps/web\.sql' \
+  "^scp .*admin@web\.example:/srv/dumps/web\.sql $work/kept\.sql\$" \
+  '^deploy ' 'cat /srv/dumps/web\.sql \| sudo -u postgres psql postgres' 'rm -f /srv/dumps/web\.sql'
+says "local copy kept at $work/kept.sql"
 
 # 8b and 8c: what the deploy removed.
 run "nothing removed passes without a second look"
