@@ -26,6 +26,24 @@ let
   tunnelWith = ssh: { webStack.tunnel = { enable = true; inherit ssh; }; };
   route = { paths = [ "/a" ]; methods = [ "POST" ]; kind = "login"; };
 
+  cfg = fixture.config;
+  unit = cfg.systemd.services;
+  vhost = cfg.services.nginx.virtualHosts;
+  demoApp = lib.findFirst (a: a.name == "demo") null cfg.webStack.nginx.apps;
+  redirectTo = target: v: v.enableACME && v.forceSSL && v.locations."/".return == "301 ${target}$request_uri";
+  profileUmaskOver = (fixture.extendModules { modules = [
+    { systemd.services.demoprofile-web.serviceConfig.UMask = "0022"; }
+  ]; }).config.systemd.services.demoprofile-web.serviceConfig.UMask;
+  tunnelled = useNginx: (fixture.extendModules { modules = [ {
+    webStack.tunnel = {
+      enable = true;
+      inherit useNginx;
+      apps = [ { name = "tun"; domain = "tun.example.org"; port = 3200; package = pkgs.hello; } ];
+      ssh = { enable = true; domain = "shell.example.org"; };
+    };
+  } ]; }).config;
+  ingress = useNginx: (tunnelled useNginx).services.cloudflared.tunnels.main.ingress;
+
   cases = {
     "the fixture trips no webStack assertion" =
       lib.filter (lib.hasPrefix "webStack") (failed fixture) == [ ];
@@ -96,6 +114,55 @@ let
           { addr = "0.0.0.0"; port = 80; }
         ];
       };
+
+    "the managed app runs its wrapped binary from its package" =
+      unit.demo.serviceConfig.ExecStart == "${demoApp.package}/bin/demo-wrapped";
+    "the managed app runs as the manager" =
+      unit.demo.serviceConfig.User == "admin";
+    "an app with a database starts after postgresql" =
+      lib.elem "postgresql.service" unit.demo.after;
+    "an app with a database wants postgresql" =
+      unit.demo.wants == [ "postgresql.service" ];
+    "the managed app reads its environment file" =
+      unit.demo.serviceConfig.EnvironmentFile == "/run/agenix/demo-env";
+    "the managed app runs in its workDir" =
+      unit.demo.serviceConfig.WorkingDirectory == "/var/lib/demo";
+    "the managed app is not stopped before a switch starts it" =
+      unit.demo.stopIfChanged == false;
+    "the managed app's vhost gets ACME and forces TLS" =
+      vhost."demo.example.org".enableACME && vhost."demo.example.org".forceSSL;
+    "the managed app's alias is a server alias" =
+      vhost."demo.example.org".serverAliases == [ "demo.example.net" ];
+    "the default app's vhost is the default server" =
+      vhost."demo.example.org".default;
+    "only the default app's vhost is the default server" =
+      lib.attrNames (lib.filterAttrs (_: v: v.default) vhost) == [ "demo.example.org" ];
+    "an app redirect answers 301 to the app over TLS" =
+      redirectTo "https://demo.example.org" vhost."www.demo.example.org";
+    "a nginx redirect answers 301 to its target over TLS" =
+      redirectTo "https://demo.example.org" vhost."old.example.org";
+    "behindCloudflare trusts Cloudflare's ranges for the real address" =
+      lib.hasInfix "set_real_ip_from 173.245.48.0/20;" cfg.services.nginx.appendHttpConfig
+      && lib.hasInfix "set_real_ip_from 2400:cb00::/32;" cfg.services.nginx.appendHttpConfig
+      && lib.hasInfix "real_ip_header CF-Connecting-IP;" cfg.services.nginx.appendHttpConfig;
+    "the profile app's alias goes onto its own vhost" =
+      vhost."profile.example.org".serverAliases == [ "profile.example.net" ];
+    "the profile app's redirect answers 301 to it" =
+      redirectTo "https://profile.example.org" vhost."www.profile.example.org";
+    "the profile app's unit takes its umask" =
+      unit.demoprofile-web.serviceConfig.UMask == "0027";
+    "the profile app's umask wins over a plain definition" =
+      profileUmaskOver == "0027";
+    "the profile app's unit is not stopped before a switch starts it" =
+      unit.demoprofile-web.stopIfChanged == false;
+    "a tunnel app without nginx goes straight to its port" =
+      (ingress false)."tun.example.org" == "http://127.0.0.1:3200";
+    "a tunnel app through nginx goes to its vhost" =
+      (ingress true)."tun.example.org" == "http://tun.example.org";
+    "the tunnel's remote shell goes to its port" =
+      (ingress false)."shell.example.org" == "ssh://localhost:22";
+    "a tunnel app's vhost through nginx has no ACME" =
+      !(tunnelled true).services.nginx.virtualHosts."tun.example.org".enableACME;
   };
 
   report = lib.concatStrings (lib.mapAttrsToList (name: ok: "${if ok then "ok   " else "FAIL "} ${name}\n") cases);
