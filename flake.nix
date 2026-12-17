@@ -79,6 +79,23 @@
         (nixpkgs.legacyPackages.${system}).writeText "fixture-toplevel"
           (builtins.unsafeDiscardStringContext fixture.config.system.build.toplevel.drvPath);
 
+      fixture-apps =
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          nixosConfigurations = { inherit fixture; };
+          apps =
+            myLib.mkPreDeployApps {
+              inherit pkgs nixosConfigurations;
+              deployPkg = pkgs.writeShellScriptBin "deploy" "exit 0";
+            }
+            // myLib.mkVmApps { inherit pkgs nixosConfigurations; }
+            // myLib.mkLocalRunApps { inherit pkgs nixosConfigurations; };
+          profiles = lib.concatMapAttrs (
+            node: n: lib.mapAttrs' (p: profile: lib.nameValuePair "node-${node}-${p}" profile.path) n.profiles
+          ) (myLib.mkDeployNodes nixosConfigurations);
+        in
+        pkgs.linkFarm "fixture-apps" (lib.mapAttrs (_: app: app.program) apps // profiles);
+
       scripts =
         (nixpkgs.legacyPackages.${system}).runCommand "shellcheck-scripts"
           { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
