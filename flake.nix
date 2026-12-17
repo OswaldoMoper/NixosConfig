@@ -113,6 +113,15 @@
             touch "$out"
           '';
 
+      postgresql-rename =
+        (nixpkgs.legacyPackages.${system}).runCommand "postgresql-rename-test"
+          { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
+          ''
+            shellcheck -s bash ${./tests/postgresql-rename.sh}
+            bash ${./tests/postgresql-rename.sh} ${./scripts/postgresql-rename.sh}
+            touch "$out"
+          '';
+
       live-checks =
         (nixpkgs.legacyPackages.${system}).runCommand "live-checks-test"
           { nativeBuildInputs = [ (nixpkgs.legacyPackages.${system}).shellcheck ]; }
