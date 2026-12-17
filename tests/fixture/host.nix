@@ -7,7 +7,7 @@ nixpkgs.lib.nixosSystem {
   inherit system specialArgs;
   modules = modules ++ [
     ./cattle-server.nix
-    ({ config, pkgs, ... }:
+    ({ config, pkgs, self, ... }:
       let
         secret = name: pkgs.writeText "${name}.age" "not a secret";
         apps = [
@@ -61,10 +61,27 @@ nixpkgs.lib.nixosSystem {
               };
             };
           }
+          {
+            kind = "profile";
+            name = "DemoProfile";
+            unit = "demoprofile-web";
+            domain = "profile.example.org";
+            aliases = [ "profile.example.net" ];
+            redirects = [ "www.profile.example.org" ];
+            port = 3001;
+            umask = "0027";
+            profile = {
+              attr = "demoprofile";
+              module = ./demo-profile.nix;
+              settings.mode = "production";
+            };
+          }
         ];
         stub = name: pkgs.writeShellScriptBin name "exit 0";
       in
       {
+        imports = self.lib.appModules apps;
+
         networking.hostName = "fixture";
         fileSystems."/" = { device = "/dev/disk/by-label/nixos"; fsType = "ext4"; };
         boot.loader.grub.device = "nodev";
