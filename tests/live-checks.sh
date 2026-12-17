@@ -68,7 +68,17 @@ case "$2" in
     case " ${FAKE_PG_ROLES-} " in *" $name "*) echo 1 ;; esac ;;
   'SELECT 1 FROM pg_database WHERE datname='*)
     case " ${FAKE_PG_DATABASES-} " in *" $name "*) echo 1 ;; esac ;;
+  'SELECT count(*) FROM information_schema.tables'*) echo "${FAKE_PG_TABLES-3}" ;;
+  'SELECT datcollversion'*) echo "${FAKE_PG_COLL_BUILT-}" ;;
+  'SELECT pg_database_collation_actual_version'*) echo "${FAKE_PG_COLL_NOW-}" ;;
+  'SELECT pg_get_userbyid'*) echo "${FAKE_PG_OWNER-}" ;;
 esac
+exit 0
+EOF
+# FAKE_UNITS_DOWN is the units that are not active, space-separated.
+fake systemctl <<'EOF'
+echo "systemctl $*" >> "$CALLS"
+case " ${FAKE_UNITS_DOWN-} " in *" $3 "*) exit 3 ;; esac
 exit 0
 EOF
 
@@ -119,6 +129,10 @@ run() {
 # Through the fake ssh, pinning major 16 over a data dir that holds a 16 cluster.
 pre() {
   live "$1" LIVE_MODE=pre-deploy LIVE_PG_MAJOR=16 LIVE_DATA_DIR="$data16" "${@:2}"
+}
+
+verify() {
+  live "$1" LIVE_MODE=verify "${@:2}"
 }
 
 prints() {
@@ -231,6 +245,58 @@ exits 1
 says "postgres is not answering"
 not_says "neither"
 not_called "rolname=|datname="
+
+verify "a unit that is active passes" LIVE_UNITS="app"
+exits 0
+says "unit app is active"
+called "^systemctl is-active --quiet app\$"
+
+verify "a unit that is not active fails, and the active one beside it still passes" \
+  LIVE_UNITS="app worker" FAKE_UNITS_DOWN=worker
+exits 1
+says "unit worker is not active"
+says "unit app is active"
+
+verify "a database that does not exist fails and its tables are not counted" LIVE_DATABASES=appdb
+exits 1
+says "database appdb does not exist"
+not_called "information_schema"
+
+verify "a database with tables in public passes" LIVE_DATABASES=appdb FAKE_PG_DATABASES=appdb
+exits 0
+says "database appdb has 3 tables in public"
+
+verify "a database whose public is empty fails" \
+  LIVE_DATABASES=appdb FAKE_PG_DATABASES=appdb FAKE_PG_TABLES=0
+exits 1
+says "database appdb exists but public is empty"
+
+verify "a collation version that moved warns and still passes" \
+  LIVE_DATABASES=appdb FAKE_PG_DATABASES=appdb FAKE_PG_COLL_BUILT=2.38 FAKE_PG_COLL_NOW=2.40
+exits 0
+says "WARN  database appdb was built with collation 2.38 and the OS now provides 2.40"
+says "REINDEX DATABASE CONCURRENTLY appdb"
+
+verify "a collation version that did not move is not warned about" \
+  LIVE_DATABASES=appdb FAKE_PG_DATABASES=appdb FAKE_PG_COLL_BUILT=2.40 FAKE_PG_COLL_NOW=2.40
+exits 0
+not_says "collation"
+
+verify "an owner role that does not exist fails and the owner is not asked" \
+  LIVE_DB_OWNERS=appdb=approle
+exits 1
+says "role approle does not exist, so appdb has nobody to connect as"
+not_called "pg_get_userbyid"
+
+verify "a database owned by another role fails" \
+  LIVE_DB_OWNERS=appdb=approle FAKE_PG_ROLES=approle FAKE_PG_OWNER=postgres
+exits 1
+says "database appdb is owned by postgres, expected approle"
+
+verify "a role that owns its database passes" \
+  LIVE_DB_OWNERS=appdb=approle FAKE_PG_ROLES=approle FAKE_PG_OWNER=approle
+exits 0
+says "role approle exists and owns appdb"
 
 if [ "$failures" -gt 0 ]; then
   printf '%s failure(s)\n' "$failures"
