@@ -149,6 +149,7 @@ This module also allows to expose the SSH service of the host securely through t
 | -------------- | ----------- | ------- | -------------------------------------- |
 | `nginx.enable` | boolean     | `false` | Enable the Nginx hosting stack         |
 | `nginx.apps`   | list of App | `[]`    | Web apps to host via Nginx (with ACME) |
+| `nginx.behindCloudflare` | boolean | `false` | Take a visitor's address from `CF-Connecting-IP` when the request comes from one of Cloudflare's ranges; requests from anywhere else keep the address they came from. For a machine whose names reach it through Cloudflare's proxy. Not for a tunnel, whose requests arrive from this machine |
 
 ### `webStack.tunnel`
 
@@ -196,8 +197,60 @@ Each app in `nginx.apps` or `tunnel.apps` has:
   workDir = "/var/lib/myapp";
   # Extra command-line arguments
   extraArgs = [ "--verbose" ];
+  # null keeps the unit's own UMask
+  umask = "0007";
+  # Overrides the stand-in for a secret inside run-<host>-vm only: see below
+  secrets.myapp-env = { file = ./secrets/myapp-env.age; vmValue = "MYAPP_PGPASS=vmtest"; };
+  database = { name = "myapp"; user = "myapp"; provision = true; };
+  # Limits per address on some routes: see `rateLimit`
+  rateLimit = { };
 }
 ```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `umask` | null or string | `null` | `UMask` of the app's unit. Set it on the app that writes into a directory shared with another app, and only as wide as the sharing needs (`0007` keeps everyone outside the group out). A unit hardened with `0077` creates files nobody else can read, so a second app reading the same directory is denied. For `kind = "profile"` it overrides what the app's own module set, and needs `unit` to be set |
+| `database.provision` | boolean | `true` | Whether webStack creates the database and role, through `postgresql.ensure`. Set it to `false` when something else already does (a profile app whose module declares `ensureDatabases`, or a second app on the same database): the entry stays because the assertions read it, and two provisioners for one database each rewrite ownership and the role's password on every activation |
+| `secrets.<n>.vmValue` | string (optional key) | absent | The only key of `secrets.<n>` that is not agenix's. It is stripped before the rest goes to `age.secrets`, and becomes that secret's stand-in inside `run-<host>-vm`, which cannot decrypt the real ciphertext. It sits next to the secret it stands for so that renaming one renames both |
+
+### `rateLimit`
+
+`rateLimit` is an attribute set of named limits on how often one address may send some requests to the app. Past a limit nginx answers 429 and the app never sees the request.
+
+```Nix
+{
+  rateLimit = {
+    signup = { kind = "mail"; paths = [ "/signup" ]; methods = [ "POST" ]; };
+    login = {
+      paths = [ "/login" ];
+      methods = [ "POST" "PUT" ];
+      perMinute = 30;
+      burst = 20;
+      exempt = [ "203.0.113.7" "198.51.100.0/24" ];
+    };
+  };
+}
+```
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `kind` | null or `"login"` or `"mail"` | `null` | Fills `perMinute` and `burst` unless they are set: `"login"` is 30 and 20, for routes that sign in; `"mail"` is 1 and 3, for routes that send an email. Null leaves both to be set |
+| `paths` | list of string | - | Routes to limit, each starting with `/` |
+| `methods` | non-empty list of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` | - | Methods counted; any other method on these routes passes uncounted |
+| `perMinute` | positive integer | from `kind` | Requests one address may send to one route per minute, once its burst is spent |
+| `burst` | unsigned integer | from `kind` | Requests beyond that rate served at once, before the next one is refused |
+| `exempt` | list of string | `[]` | Addresses or CIDR ranges this limit never counts |
+
+What a name, a route and its paths may hold is checked at evaluation; see Validations.
+
+How it renders in nginx, per limit:
+
+- A `map` on `$request_method` yields `$binary_remote_addr` for the limit's methods and an empty string for any other, and nginx does not count a request whose key is empty.
+- With `exempt`, a `geo` block marks the exempt addresses and a second `map` turns their key into the empty string too.
+- One `limit_req_zone` (1 MB, `rate=<perMinute>r/m`) per route, named `<app>-<limit>-<index>`, so each route keeps its own counter per address.
+- One `location` per route, matching `~ ^<path>/?$` (the route itself, with or without a trailing slash; a route that merely starts with the same text is not limited). It proxies to `127.0.0.1:<port>` with `limit_req zone=<zone> burst=<burst> nodelay` and `limit_req_status 429`. For `kind = "profile"` these locations are merged onto the vhost the app's own module built.
+
+The address is the one nginx sees: behind a proxy it is the proxy's unless nginx is told to trust the proxy's header (`nginx.behindCloudflare` does that for Cloudflare), and behind a tunnel every visitor shares one counter.
 
 ### `unit`, and why it is not derived
 
@@ -372,18 +425,26 @@ their own module owns the unit.
 
 ## Validations
 
-The module enforces:
+The module enforces, in the order the code checks them:
 
 - The `email` must not be empty
+- An app that declares a `database` needs the `postgresql` module imported and `postgresql.enable` set — otherwise nothing would create it and the unit starts and fails to connect, which reads as an app bug
+- A `kind = "profile"` app that sets `umask` must also name its `unit`: the unit name cannot be derived from the app name, so the setting would be dropped without a word
+- Every app's `database.name` must appear in `services.postgresql.ensureDatabases`. `database.provision = false` is how this fails: the app declares a database and nothing creates it
+- Every app's `database.user` must be one of the names in `services.postgresql.ensureUsers`, for the same reason
 - Every app with `kind = "managed"` must have a `package`
-- `nginx.apps` or `tunnel.apps` must not be empty when `nginx` or `tunnel` enabled respectively
-- All app ports must be unique
-- All app domains must be unique
-- All app names must be unique
-- If tunnel is enabled -> must be apps on `tunnels.apps`
-- If nginx is enabled -> must be apps on `nginx.apps`
+- There must be at least one app, or SSH enabled through the tunnel
+- With `tunnel.enable`, there must be an app in `tunnel.apps` or `tunnel.ssh.enable` set. SSH alone is enough
+- With `nginx.enable`, `nginx.apps` must not be empty
+- With `tunnel.ssh.enable`, `tunnel.enable` must be on as well
+- With `tunnel.ssh.enable`, `tunnel.ssh.domain` must not be empty
+- All app ports, and the SSH port when SSH is enabled, must be unique
+- Every route in an app's `rateLimit.<name>.paths` must start with `/`
+- A route can belong to only one of an app's `rateLimit` entries
+- A `rateLimit` name may hold only letters, digits, `_` and `-`
 - At most one app may set `default = true`. Either `kind` may take it: `default_server` is a flag nginx puts on each of a virtualHost's listen directives, so it does not matter whether webStack or the app's own module wrote them
-- An app that declares a `database` needs the `postgresql` module imported and `postgresql.enable` — otherwise the unit starts and fails to connect, which reads as an app bug
+- All domains must be unique across app domains, aliases, `nginx.redirects` and the SSH domain. An alias counts because it is a name this machine answers on
+- All app names must be unique
 - **No virtualHost may list the same `addr:port` twice.** `listen` is a `listOf`, so two definitions **concatenate** rather than override: a `kind = "profile"` app whose own module already serves TLS, given `tls = true` here as well, declares 443 twice over. nginx answers that with `[emerg] a duplicate listen` and does not start — measured — so this assertion turns a machine that comes up without a web server into an evaluation error
 
 These are implemented via Nix assertions.

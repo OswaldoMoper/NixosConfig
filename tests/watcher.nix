@@ -10,23 +10,26 @@ let
     options = {
       networking.hostName = lib.mkOption { type = lib.types.str; };
       systemd.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
-      services.cattleServer = {
-        enable = lib.mkOption { type = lib.types.bool; default = false; };
-        user = lib.mkOption { type = lib.types.str; default = "cattleserver"; };
-        stateDir = lib.mkOption { type = lib.types.str; default = "/var/lib/cattleServer"; };
-        settingsFile = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
-        settings = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
-      };
     };
   };
 
   host = module: (lib.evalModules {
     modules = [
       "${nixpkgs}/nixos/modules/misc/assertions.nix"
+      ./fixture/cattle-server.nix
       standIn
       ../nixosModules/watcher.nix
       { _module.args.pkgs = pkgs; networking.hostName = "watcher-test"; watcher.enable = true; }
       module
+    ];
+  }).config;
+
+  withoutCattle = (lib.evalModules {
+    modules = [
+      "${nixpkgs}/nixos/modules/misc/assertions.nix"
+      standIn
+      ../nixosModules/watcher.nix
+      { _module.args.pkgs = pkgs; networking.hostName = "watcher-test"; watcher.enable = true; }
     ];
   }).config;
 
@@ -42,6 +45,23 @@ let
   mailed = host { watcher.sites = twoMachines; alerts.recipientsFile = "/run/secrets/recipients"; };
   silent = host { watcher.sites = twoMachines; };
   command = own.services.cattleServer.settings.alertCommand;
+  watching = host {
+    watcher = {
+      hostAddresses = [ "203.0.113.10" ];
+      controls = [ "https://1.1.1.1" ];
+      sites = {
+        "a.example.org" = { };
+        "p.example.org".proxied = true;
+        "e.example.org".addresses = [ "203.0.113.99" ];
+      };
+    };
+  };
+  appFor = name: lib.findFirst (app: app.appConfig.name == name) null watching.services.cattleServer.settings.apps;
+  renamed = host {
+    watcher.sites = twoMachines;
+    alerts.recipientsFile = "/run/secrets/recipients";
+    watcher.alert.passwordFile = "/run/secrets/smtp";
+  };
 
   cases = {
     "sites that are well formed trip no assertion" = failed own == [ ];
@@ -58,6 +78,26 @@ let
       lib.hasInfix "-watch-alert " mailed.services.cattleServer.settings.alertCommand;
     "no command and no recipients leave the alert command null" =
       silent.services.cattleServer.settings.alertCommand == null;
+    "a host without cattleServer's module trips an assertion naming it" =
+      lib.any (lib.hasInfix "has to import cattleServer's NixOS module") (failed withoutCattle);
+    "settingsFile with sites trips an assertion" =
+      trips "holds the whole watch" { watcher = { settingsFile = "/run/secrets/watch"; sites = twoMachines; }; };
+    "settingsFile with controls trips an assertion" =
+      trips "holds the whole watch" { watcher = { settingsFile = "/run/secrets/watch"; controls = [ "https://1.1.1.1" ]; }; };
+    "settingsFile with an alertCommand trips an assertion" =
+      trips "holds the whole watch" { watcher = { settingsFile = "/run/secrets/watch"; alertCommand = "cat > /dev/null"; }; };
+    "controls are handed to cattleServer as they are" =
+      watching.services.cattleServer.settings.controls == [ "https://1.1.1.1" ];
+    "no controls leave the setting out" =
+      !(own.services.cattleServer.settings ? controls);
+    "hostAddresses are the addresses of a name that lists none" =
+      (appFor "watch-a-example-org").serviceConfig.watch.addresses == [ "203.0.113.10" ];
+    "hostAddresses are not asked of a proxied name" =
+      !((appFor "watch-p-example-org").serviceConfig.watch ? addresses);
+    "a name that lists addresses keeps them over hostAddresses" =
+      (appFor "watch-e-example-org").serviceConfig.watch.addresses == [ "203.0.113.99" ];
+    "watcher.alert.passwordFile sets alerts.passwordFile" =
+      renamed.alerts.passwordFile == "/run/secrets/smtp";
   };
 
   report = lib.concatStrings (lib.mapAttrsToList (name: ok: "${if ok then "ok   " else "FAIL "} ${name}\n") cases);

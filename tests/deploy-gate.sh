@@ -50,6 +50,8 @@ case "$*" in
   *deploy-gate/app-units*)
     [ "${FAKE_MARKER_RC:-0}" = 0 ] || exit "$FAKE_MARKER_RC"
     echo "${FAKE_MARKER-app}" ;;
+  *pg_dumpall*) exit "${FAKE_DUMP_RC:-0}" ;;
+  *'psql postgres'*) exit "${FAKE_PSQL_RESTORE_RC:-0}" ;;
   *'systemctl stop'*) exit "${FAKE_STOP_RC:-0}" ;;
   *'systemctl start'*) exit "${FAKE_START_RC:-0}" ;;
 esac
@@ -57,6 +59,7 @@ exit 0
 EOF
 fake scp <<'EOF'
 echo "scp $*" >> "$CALLS"
+[ "${FAKE_SCP_RC:-0}" = 0 ] || exit "$FAKE_SCP_RC"
 for dest; do :; done
 if [ "${FAKE_DUMP_OK:-1}" = 1 ]; then echo '-- PostgreSQL database dump' > "$dest"; else echo 'not a dump' > "$dest"; fi
 EOF
@@ -75,6 +78,7 @@ esac
 EOF
 fake nix-store <<'EOF'
 echo "nix-store $*" >> "$CALLS"
+[ "${FAKE_QR_RC:-0}" = 0 ] || exit "$FAKE_QR_RC"
 echo "$BUILT"
 [ "${FAKE_IN_CLOSURE:-1}" = 0 ] || dirname "$(dirname "$GATE_SCHEMA_BIN")"
 EOF
@@ -115,6 +119,7 @@ EOF
 for g in fresh pins caches pre access verify; do
   fake "guard-$g" <<EOF
 echo "guard $g \$*" >> "\$CALLS"
+echo "guard-env $g LIVE_SSH_USER=\${LIVE_SSH_USER-} ACCESS_SSH_USER=\${ACCESS_SSH_USER-} ACCESS_SSH_CONFIG=\${ACCESS_SSH_CONFIG-}" >> "\$CALLS"
 exit "\${FAKE_${g^^}_RC:-0}"
 EOF
 done
@@ -154,19 +159,31 @@ finish() {
   name=""
 }
 
-# run NAME [VAR=value ...]: one gate run, judged by the assertions after it.
+# run NAME [VAR=value ...] [-- ARG ...]: one gate run, judged by the assertions
+# after it; each ARG goes to the gate itself.
 run() {
   finish
   name="$1" problems="" rc=0
   shift
+  local vars=() args=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" = -- ]; then
+      shift
+      args=("$@")
+      break
+    fi
+    vars+=("$1")
+    shift
+  done
   rm -rf "$work/state" && mkdir "$work/state"
   : > "$calls"
   out="$(cd "$work" && env -i PATH="$bin:$PATH" HOME="$work" TMPDIR="$work" \
-    CALLS="$calls" STATE="$work/state" BUILT="$built" "${base[@]}" "$@" \
-    bash -euo pipefail "$gate_sh" 2>&1)" || rc=$?
+    CALLS="$calls" STATE="$work/state" BUILT="$built" "${base[@]}" ${vars[@]+"${vars[@]}"} \
+    bash -euo pipefail "$gate_sh" ${args[@]+"${args[@]}"} 2>&1)" || rc=$?
   last="$(grep '^=== ' <<< "$out" | tail -n 1 | cut -d' ' -f2)" || true
 }
 
+exits() { [ "$rc" -eq "$1" ] || bad "exited $rc, expected $1"; }
 bad() { problems="$problems"$'\n'"      - $*"; }
 stops_at() {
   [ "$rc" -ne 0 ] || bad "exited 0, expected a stop at $1"
@@ -276,6 +293,15 @@ called '^NIX_SSHOPTS=-o BatchMode=yes -o ConnectTimeout=10 -F /etc/ssh-deploy$'
 called '^ssh -F /etc/ssh-deploy '; called '^deploy .*--ssh-opts -F /etc/ssh-deploy'
 run "GATE_SSH_USER reaches the copy and deploy" GATE_SSH_USER=deployer GATE_HOST_USER=deployer
 passes; called '^nix copy .*--to ssh://deployer@web\.example '; called '^deploy .*--ssh-user deployer'
+run "GATE_SSH_USER and GATE_SSH_CONFIG reach the guards" "${no_extras[@]}" GATE_SSH_USER=deployer \
+  GATE_SSH_CONFIG=/etc/ssh-deploy
+passes; called '^guard-env pre LIVE_SSH_USER=deployer '
+called '^guard-env access .*ACCESS_SSH_USER=deployer ACCESS_SSH_CONFIG=/etc/ssh-deploy$'
+run "arguments after the node reach deploy" "${no_extras[@]}" -- --confirm-timeout 60
+passes; called '^deploy --skip-checks \.#web --confirm-timeout 60$'
+run "the caller's --ssh-opts comes after GATE_SSH_CONFIG's, so it wins" "${no_extras[@]}" \
+  GATE_SSH_CONFIG=/etc/ssh-deploy -- --ssh-opts '-F /etc/mine'
+passes; called '^deploy .*--ssh-opts -F /etc/ssh-deploy .*--ssh-opts -F /etc/mine$'
 
 # What the gate says for each code of the schema program.
 plan_verdict=(
@@ -307,6 +333,9 @@ passes
 in_order '/bin/schema plan' 'deploy-gate/app-units' '^census$' '^backup --once ' 'sudo systemctl stop app ?$' \
   '/bin/schema apply' '^deploy '
 not_called 'systemctl start'; says "if this gate is cut before step 7, this starts them"
+run "nix-store failing to list the closure stops at 6a, before the census" FAKE_QR_RC=1
+stops_at 6a/8; exits 1; called '^nix-store -qR'; not_called '^census$|^backup|^deploy'
+says "could not read what $built holds; nothing was deployed"
 run "without named SQL nothing is asked or stopped"
 passes; not_called 'deploy-gate/app-units|systemctl'
 run "what stops is what the machine runs, not the new system" "${named[@]}" FAKE_MARKER='legacy app'
@@ -391,6 +420,21 @@ run "a dump that is not one stops at 6b, before the deploy" "${migrate[@]}" FAKE
 stops_at 6b/8; not_called '^deploy'
 run "a version it cannot read after the deploy stops at 7b" "${migrate[@]}" FAKE_MAJOR_AFTER=
 stops_at 7b/8; called '^deploy'; not_called 'psql postgres'
+run "a remote dump that fails stops at 6b, before the download" "${migrate[@]}" FAKE_DUMP_RC=1
+stops_at 6b/8; exits 1; not_called '^scp|^deploy'; says "remote dump failed; nothing was deployed"
+run "a download that fails stops at 6b, before the deploy" "${migrate[@]}" FAKE_SCP_RC=1
+stops_at 6b/8; exits 1; called 'pg_dumpall'; not_called '^deploy'; says "could not download the dump; nothing was deployed"
+run "a restore that fails stops at 7b, keeping the dump and the remote copy" "${migrate[@]}" FAKE_MAJOR_AFTER=160002 \
+  FAKE_PSQL_RESTORE_RC=1
+stops_at 7b/8; exits 1; called '^deploy '; not_called 'rm -f /var/tmp/web\.sql'
+says "restore failed. The dump is at $work/postgres_backup_web.sql"
+run "the dump directory and local copy reach the remote shell and the download" "${migrate[@]}" \
+  FAKE_MAJOR_AFTER=160002 GATE_DUMP_DIR=/srv/dumps GATE_DUMP_LOCAL="$work/kept.sql"
+passes
+in_order 'mkdir -p /srv/dumps && .*pg_dumpall > /srv/dumps/web\.sql' \
+  "^scp .*admin@web\.example:/srv/dumps/web\.sql $work/kept\.sql\$" \
+  '^deploy ' 'cat /srv/dumps/web\.sql \| sudo -u postgres psql postgres' 'rm -f /srv/dumps/web\.sql'
+says "local copy kept at $work/kept.sql"
 
 # 8b and 8c: what the deploy removed.
 run "nothing removed passes without a second look"
@@ -419,6 +463,25 @@ stops_at 8c/8; in_order 'systemctl stop app$' '--database --empty users' 'system
 run "without a backup a table gone stops at 8b" GATE_BACKUP_BIN= GATE_SCHEMA_BIN= \
   FAKE_CENSUS_AFTER='table app users\nrows users 5\nfiles uploads 3\n'
 stops_at 8b/8; not_reached 8c/8; not_called '--restore'
+run "a count unreadable after the deploy is said, not taken for a loss" \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nfiles uploads 3\n'
+passes; says "could not count users after the deploy"; not_reached 8c/8; not_called '^sleep|--restore'
+run "a restore that succeeds but leaves the database new stops at 8c, with the retry command" \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nrows users 0\nfiles uploads 3\n' \
+  FAKE_CENSUS_RESTORED='table app users\ntable app posts\nrows users 0\nfiles uploads 3\n'
+stops_at 8c/8; exits 1; called '^backup --restore app --database --empty users '
+says "putting it back did not complete"; says "--database --empty users /etc/backup.json"
+run "a stop that fails at 8c restores nothing and stops there" FAKE_STOP_RC=1 \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nrows users 0\nfiles uploads 3\n'
+stops_at 8c/8; exits 1; not_called '^backup --restore|systemctl start'; says "could not stop app; nothing was restored"
+run "GATE_SHRINK_OK excuses rows and files but not a table" GATE_SHRINK_OK="users uploads" \
+  FAKE_CENSUS_AFTER='table app users\nrows users 3\nfiles uploads 1\n'
+stops_at 8b/8; exits 1; not_called '--restore'; says "nobody said it would: posts"
+run "a database behind with uploads missing gets only the uploads back, and says how to replace the database" \
+  FAKE_CENSUS_AFTER='table app users\ntable app posts\nrows users 3\nfiles uploads 1\n' \
+  FAKE_CENSUS_RESTORED='table app users\ntable app posts\nrows users 3\nfiles uploads 3\n'
+stops_at 8c/8; exits 1; called '^backup --restore app --uploads /etc/backup\.json$'; not_called '--database --empty'
+says "the database is behind rather than new"; says "--database --replace /etc/backup.json"; not_says "uploads still missing"
 
 finish
 echo "$((cases - failures)) of $cases cases pass"

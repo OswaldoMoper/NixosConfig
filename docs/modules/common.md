@@ -40,10 +40,16 @@ Ensures stable behavior across NixOS upgrades. Currently, `26.05`
 
 - `home-manager.useGlobalPkgs = true`
 - `home-manager.useUserPackages = true`
+- `home-manager.backupFileExtension = "hm-old"`
 
 ### SSH
 
 - Enables `services.openssh`
+- `PasswordAuthentication` and `KbdInteractiveAuthentication` are `lib.mkDefault false`, so a host can turn either back on
+
+### stateVersion
+
+`system.stateVersion` is `lib.mkDefault "26.05"`; a host sets its own to override it.
 
 ### Fonts
 

@@ -100,6 +100,16 @@ for. That includes a file that exists on disk but is untracked by git: Nix does
 not see it once this flake is consumed by rev, so it would silently do nothing
 on the machine that matters.
 
+## hmProfiles.dirs
+
+`hmProfiles.dirs` is a list of paths: the directories searched for the profiles named in `home.profiles`. Empty by default. A consuming repo adds its own directory, so a profile that belongs to it need not live in this library.
+
+The directories are searched in order and the first match wins. This library appends its own `hmProfiles/` with `lib.mkAfter`, only when that directory exists, so it is searched last and a consumer's profile of the same name wins:
+
+```Nix
+hmProfiles.dirs = [ ./hmProfiles ];
+```
+
 ## Git Configuration
 
 When `home.git.enable = true`, the module configures:
