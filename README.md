@@ -1,6 +1,6 @@
 <h1 align=center>
   Oswaldo's Universal NixOS configuration<br />
-  <a href="https://github.com/NixOS/nixpkgs/tree/nixos-26.05"><img src="https://img.shields.io/badge/nixpkgs-26.05-brightgreen" alt="nixpkgs 26.05" /></a>
+  <a href="https://github.com/NixOS/nixpkgs/tree/nixos-26.11"><img src="https://img.shields.io/badge/nixpkgs-26.11-brightgreen" alt="nixpkgs 26.11" /></a>
 </h1>
 
 A modular NixOS configuration supporting multiple users, applications, and hosts (also NixOS-WSL); reproducible, extensible and maintainable in one branch.
